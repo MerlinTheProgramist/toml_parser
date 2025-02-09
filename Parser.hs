@@ -12,8 +12,7 @@ import Data.List (intersperse, intercalate, stripPrefix)
 
 import Control.Applicative (Alternative, empty, (<|>), many, Applicative (liftA2), some)
 
-import Control.Monad (void)
-
+import Control.Monad (void, liftM2)
 
 import Numeric (readHex)
 
@@ -23,20 +22,32 @@ data TomlValue = TomlString String
                | TomlBoolean Bool
                | TomlArray [TomlValue]
                | TomlTable (Map String TomlValue)
-              deriving ( Show, Eq)
+               | TomlInlineTable (Map String TomlValue)
+              deriving (Eq{- , Show -})
 
 type TomlNamedValue = (String, TomlValue)
 
-{- 
+-- {- 
 instance Show TomlValue where 
   show (TomlString str) = "\"" ++ str ++ "\""
   show (TomlInteger x) = show x
   show (TomlFloat x) = show x
   show (TomlBoolean x) = show x
-  show (TomlArray arr) = "[" ++ intercalate ", " (map show arr) ++ "]"
-  show (TomlTable m) = "[[" ++ intercalate ", " (map (\(k,v) -> k ++ " = " ++ show v ) (Map.toList m)) ++ "]]" 
+  show (TomlArray arr) = if all (\case TomlTable _ -> True; _->False;) arr then 
+      "[" 
+    else 
+      "[" ++ intercalate ", " (map show arr) ++ "]"
+  show (TomlTable m) = intercalate "\n" (map showTomlNamedValue (Map.toList m)) 
+  show (TomlInlineTable m) = "{" ++ intercalate ", " (map (\(k,v) -> k ++ " = " ++ show v ) (Map.toList m)) ++ "}\n" 
 -- -}
 
+showTomlNamedValue (name, TomlTable m) = "["++name++"]\n\t"++ intercalate "\n\t" (map showTomlNamedValue (Map.toList m))
+showTomlNamedValue (name, TomlArray arr) = 
+    if all (\case TomlTable _ -> True; _->False;) arr then 
+      "[["++name++"]]\n" ++ intercalate ("\n[["++name++"]]\n") (map show arr)
+    else 
+      name ++ " = [" ++ intercalate ", " (map show arr) ++ "]"
+showTomlNamedValue (name, value) = name ++ " = " ++ show value
 
 data ParserError = ParserError {parserErrorLineNum :: Int, message :: String} 
                  | ParserNothingError 
@@ -108,12 +119,16 @@ notNullP (Parser p) = Parser $ \input -> do
                         Right (input', xs)
 
 wsP :: Parser String
-wsP = spanP isSpace
+wsP = spanP isSpace <|> (charP '#' *> spanP (/='\n'))
 
 sepBy :: Parser a -> Parser b -> Parser [b]
 sepBy sep element = ((:) <$> element <*> many (sep *> element)) <|> pure []
 
 
+tomlValueCombine :: TomlValue -> TomlValue -> TomlValue
+tomlValueCombine (TomlArray a) (TomlArray b) = TomlArray (a++b)
+tomlValueCombine (TomlTable a) (TomlTable b) = TomlTable (Map.unionWith tomlValueCombine a b)
+-- tomlValueCombine _ _ = 
 ------------------------
 {- Toml Types Parsers -}
 ------------------------
@@ -185,12 +200,12 @@ tomlString = TomlString <$> (
                         stringLiteral 
                        )
 tomlArray :: Parser TomlValue
-tomlArray = TomlArray <$> (charP '[' *> wsP *> elements <* wsP <* charP ']')                        
+tomlArray = TomlArray <$> (charP '[' *> wsP *> elements <* wsP <* charP ']') 
   where elements = sepBy sep tomlValue
         sep = wsP *> charP ',' <* wsP
 
 tomlInlineTable :: Parser TomlValue
-tomlInlineTable = TomlTable <$> (Map.fromList <$> 
+tomlInlineTable = TomlInlineTable <$> (Map.fromListWith tomlValueCombine <$> 
   (charP '{' *> wsP *> sepBy (wsP *> charP ',' <* wsP) pair <* wsP <* charP '}'))
   where pair = liftA2 (,) (spanP ((&&) <$> not.isSpace <*> (/='=')) <* wsP <* charP '=' <* wsP) tomlValue 
 
@@ -200,26 +215,32 @@ tomlValue = foldl (<|>) empty [tomlBool,tomlInteger,tomlString,tomlArray, tomlIn
 tomlNamedValue :: Parser String -> Parser TomlValue -> Parser TomlNamedValue
 tomlNamedValue = liftA2 (,)
 
+-- tomlNestedName :: Parser TomlValue
 
 tomlArrayOfTables :: Parser TomlNamedValue
-tomlArrayOfTables = tomlNamedValue (stringP "[[" *> many normalCharP <* stringP "]]") tomlString
+tomlArrayOfTables = tomlNamedValue 
+                      (wsP *> stringP "[[" *> wsP *> spanP (liftM2 (&&) (/=']') (not.isSpace)) <* wsP <* stringP "]]" <* wsP) 
+                      (TomlArray <$> ((:[]) <$> tomlTableValues)) -- tomlTableValues
                      -- (TomlTable <$> (Map.fromList <$>
                      --  sepBy (wsP *> charP ',' <* wsP)))
 
 tomlPair :: Parser TomlNamedValue
-tomlPair = tomlNamedValue ((stringLiteral <|> spanP (/='=')) <* charP '=' <* wsP) (tomlValue <* wsP)
+tomlPair = tomlNamedValue (wsP *> (stringLiteral <|> spanP (liftM2 (&&) (/='=') (not.isSpace))) <* wsP <* charP '=' <* wsP) (tomlValue <* wsP)
 
 tomlTableValues :: Parser TomlValue
-tomlTableValues = TomlTable . Map.fromList <$> many tomlPair
+tomlTableValues = TomlTable . Map.fromListWith tomlValueCombine <$> many tomlPair
 
 -- master will be always a Table
 tomlParser :: Parser TomlValue
-tomlParser = TomlTable <$> (Map.fromList <$> many tomlLine)
-  where tomlLine = liftA2 (,)
-              -- [table]
-              (wsP *> charP '[' *> wsP *> spanP (/=']') <* wsP <* charP ']' <* wsP) tomlTableValues <|>
+tomlParser = TomlTable <$> (Map.fromListWith tomlValueCombine <$> many tomlLine)
+  where tomlLine = 
               -- [[arrayOfTables]]
-              tomlArrayOfTables
+              tomlArrayOfTables <|>
+              -- [table]
+              liftA2 (,) (wsP *> charP '[' *> wsP *> spanP (liftM2 (&&) (/=']') (not.isSpace) ) <* wsP <* charP ']' <* wsP) tomlTableValues <|>
+              -- name = value
+              tomlPair
+
 
 parseFile :: FilePath -> Parser a -> IO (Either ParserError a)
 parseFile fileName parser = do

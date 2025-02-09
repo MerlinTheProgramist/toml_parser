@@ -2,6 +2,7 @@ import Parser
 import System.IO (readFile)
 import System.Environment (getArgs)
 import System.Exit
+import Data.Either
 
 
 main = do
@@ -12,5 +13,5 @@ main = do
     exitSuccess
   else do
     toml <- parseFile (head args) tomlParser 
-    print toml
+    putStrLn (show $! fromRight (TomlArray []) toml)
 
