@@ -1,0 +1,40 @@
+theme = "monokai_soda"
+
+# comment
+[[editor]]
+bufferline = "multiple"
+cursorline = true
+color-modes = true
+line-number = "relative"
+
+# comment
+[[editor]]
+bufferline = "single"
+cursorline = false
+color-modes = true
+line-number = "relative"
+
+auto-pairs = false
+[editor.smart-tab]
+enable=true
+supersede-menu=true
+
+[editor.indent-guides]
+character = "╎"
+render = true
+
+
+[editor.lsp]
+auto-signature-help = false
+display-messages = true
+
+[editor.statusline]
+left = ["mode", "spinner", "version-control", "file-name"]
+
+[keys.normal]
+A-x = "extend_to_line_bounds"
+X = ["extend_line_up", "extend_to_line_bounds"]
+
+[keys.select]
+A-x = "extend_to_line_bounds"
+X = ["extend_line_up", "extend_to_line_bounds"]
